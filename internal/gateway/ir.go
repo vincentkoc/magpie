@@ -700,9 +700,9 @@ type Usage struct {
 	// request log's Web search rows and Anthropic's server_tool_use
 	// (#5448, #9584)
 	searches int
-	// restart: the usage of a request that goes on with a reply another
-	// began (after): its prompt counts are the reply's from now on, a
-	// zero too, as what the earlier one counted is the reply's Deferred
+	// restart: replace the prompt counts, zeros too. A continuation
+	// moves the earlier prompt to Deferred (after), and a later count
+	// of the same prompt may leave no uncached input (promptCount.fit).
 	restart bool
 	// reasoningContext: the reasoning.context a Responses reply's response
 	// named, "-" for a reasoning object naming none; "" for no reasoning
@@ -857,6 +857,9 @@ func (p *promptCount) fit(u Usage, prompt int) Usage {
 	}
 	u.Input = max(p.prompt-p.read-p.write, 0)
 	u.CacheRead, u.CacheWrite = p.read, p.write
+	// When the cache accounts for the whole prompt, zero is a count.
+	// Otherwise add would keep the input from before the cache was named.
+	u.restart = p.prompt > 0 && p.read+p.write == p.prompt
 	return u
 }
 

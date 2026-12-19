@@ -1680,7 +1680,8 @@ func (u cUsage) counted() (Usage, bool) {
 // its prompt on more than one chunk tells it once (promptCount).
 func (u cUsage) streamed(p *promptCount) Usage {
 	out, whole := u.counted()
-	if !whole {
+	// An empty usage must not turn a past prompt into a new count.
+	if !whole || out.prompt() == 0 {
 		return out
 	}
 	return p.fit(out, u.PromptTokens)
@@ -1996,6 +1997,10 @@ func (d *chatDecoder) decodeWhole(data string, emit func(Event)) error {
 			Resets: saidResets(data, time.Now()), VendorCode: streamErrorCode(data, code)})
 		return nil
 	}
+	var usage Usage
+	if ch.Usage != nil {
+		usage = ch.Usage.streamed(&d.prompt)
+	}
 	if !d.started {
 		d.started, d.tool = true, -1
 		// most streams count the prompt only at their end, but one that
@@ -2003,8 +2008,7 @@ func (d *chatDecoder) decodeWhole(data string, emit func(Event)) error {
 		// Anthropic's message_start does (#1887)
 		var prompt Usage
 		if ch.Usage != nil && ch.Usage.PromptTokens > 0 {
-			u := ch.Usage.streamed(&d.prompt)
-			prompt = Usage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Estimated: u.Estimated}
+			prompt = Usage{Input: usage.Input, CacheRead: usage.CacheRead, CacheWrite: usage.CacheWrite, Estimated: usage.Estimated}
 		}
 		emit(Event{Kind: KStart, MsgID: ch.ID, Model: ch.Model, Usage: prompt})
 	}
@@ -2068,8 +2072,10 @@ func (d *chatDecoder) decodeWhole(data string, emit func(Event)) error {
 			emit(Event{Kind: KStop, Stop: stopFromChat(c.FinishReason)})
 		}
 	}
-	if ch.Usage != nil && (ch.Usage.PromptTokens > 0 || ch.Usage.CompletionTokens > 0 || ch.Usage.MagpieDeferred != nil || ch.Usage.Credit != nil || ch.Usage.MagpieSearches > 0) {
-		emit(Event{Kind: KUsage, Usage: ch.Usage.streamed(&d.prompt)})
+	// A chunk can name only the cache. Count it even when neither
+	// prompt_tokens nor completion_tokens was repeated.
+	if ch.Usage != nil && (usage.prompt() > 0 || usage.Output > 0 || ch.Usage.MagpieDeferred != nil || ch.Usage.Credit != nil || usage.searches > 0) {
+		emit(Event{Kind: KUsage, Usage: usage})
 	}
 	return nil
 }

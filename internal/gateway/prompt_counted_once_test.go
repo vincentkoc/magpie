@@ -15,25 +15,38 @@ import (
 // takes in the 1920 read from the cache.
 const openAIStreamUsage = `{"prompt_tokens":2006,"completion_tokens":300,"total_tokens":2306,"prompt_tokens_details":{"cached_tokens":1920,"audio_tokens":0},"completion_tokens_details":{"reasoning_tokens":0,"audio_tokens":0,"accepted_prediction_tokens":0,"rejected_prediction_tokens":0}}`
 
-// promptStreams are Chat streams of one reply to a 2006-token prompt, 1920
-// of it read from the cache: OpenAI's, and streams that count the prompt
-// on more than one chunk, the cache named on some of them only.
+// Each stream counts the same 2006-token prompt. Some report its cache
+// only after giving the full count, leaving no ordinary input at all.
 var promptStreams = []struct {
-	name   string
-	chunks []string
+	name               string
+	input, read, write int
+	chunks             []string
 }{
-	{"openai", []string{
+	{"openai", 86, 1920, 0, []string{
 		`{"id":"c1","object":"chat.completion.chunk","model":"m1","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}],"usage":null}`,
 		`{"id":"c1","object":"chat.completion.chunk","model":"m1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}`,
 		`{"id":"c1","object":"chat.completion.chunk","model":"m1","choices":[],"usage":` + openAIStreamUsage + `}`,
 	}},
-	{"cache on the first count only", []string{
+	{"cache on the first count only", 86, 1920, 0, []string{
 		`{"id":"c1","object":"chat.completion.chunk","model":"m1","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":2006,"completion_tokens":0,"total_tokens":2006,"prompt_tokens_details":{"cached_tokens":1920}}}`,
 		`{"id":"c1","object":"chat.completion.chunk","model":"m1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2006,"completion_tokens":300,"total_tokens":2306}}`,
 	}},
-	{"prompt first, cache last", []string{
+	{"prompt first, cache last", 86, 1920, 0, []string{
 		`{"id":"c1","object":"chat.completion.chunk","model":"m1","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":2006,"completion_tokens":0,"total_tokens":2006}}`,
 		`{"id":"c1","object":"chat.completion.chunk","model":"m1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":300,"total_tokens":300,"prompt_tokens_details":{"cached_tokens":1920}}}`,
+	}},
+	{"all read on the last count", 0, 2006, 0, []string{
+		`{"id":"c1","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":2006}}`,
+		`{"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2006,"completion_tokens":300,"prompt_tokens_details":{"cached_tokens":2006}}}`,
+	}},
+	{"cache alone on the last count", 0, 2006, 0, []string{
+		`{"id":"c1","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":2006}}`,
+		`{"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":300}}`,
+		`{"id":"c1","choices":[],"usage":{"prompt_tokens_details":{"cached_tokens":2006}}}`,
+	}},
+	{"the last count writes the rest", 0, 1920, 86, []string{
+		`{"id":"c1","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":2006,"prompt_tokens_details":{"cached_tokens":1920}}}`,
+		`{"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":300,"prompt_tokens_details":{"cache_write_tokens":86}}}`,
 	}},
 }
 
@@ -55,7 +68,7 @@ func chatStreamer(t *testing.T, chunks []string) *httptest.Server {
 // whole prompt, the cache among it, never the prompt and the cache again
 // (cyberestro on X: Codex's input_tokens was the prompt and its cache
 // together, its cache hit rate under half, and it compacted early). The
-// ledger records the prompt the same way: 86 in, 1920 read from cache.
+// ledger records the same prompt split into input, reads and writes.
 func TestResponsesInputTokensCountTheCacheOnce(t *testing.T) {
 	for _, s := range promptStreams {
 		for _, stream := range []string{"true", "false"} {
@@ -73,7 +86,8 @@ func TestResponsesInputTokensCountTheCacheOnce(t *testing.T) {
 					Input   int `json:"input_tokens"`
 					Total   int `json:"total_tokens"`
 					Details struct {
-						Cached int `json:"cached_tokens"`
+						Cached  int `json:"cached_tokens"`
+						Written int `json:"cache_write_tokens"`
 					} `json:"input_tokens_details"`
 				}
 				found := false
@@ -93,20 +107,18 @@ func TestResponsesInputTokensCountTheCacheOnce(t *testing.T) {
 				if !found {
 					t.Fatalf("no usage in %s", reply)
 				}
-				if u.Input != 2006 || u.Details.Cached != 1920 || u.Total != 2306 {
-					t.Errorf("input_tokens %d, cached_tokens %d, total_tokens %d; want 2006, 1920, 2306", u.Input, u.Details.Cached, u.Total)
+				if u.Input != 2006 || u.Details.Cached != s.read || u.Details.Written != s.write || u.Total != 2306 {
+					t.Errorf("usage %+v; want 2006 input, %d read, %d written, 2306 total", u, s.read, s.write)
 				}
-				if r := lastUsage(t); r.Input != 86 || r.CacheRead != 1920 || r.Output != 300 {
-					t.Errorf("recorded in %d, cache read %d, out %d; want 86, 1920, 300", r.Input, r.CacheRead, r.Output)
+				if r := lastUsage(t); r.Input != s.input || r.CacheRead != s.read || r.CacheWrite != s.write || r.Output != 300 {
+					t.Errorf("recorded in %d, read %d, written %d, out %d; want %d, %d, %d, 300", r.Input, r.CacheRead, r.CacheWrite, r.Output, s.input, s.read, s.write)
 				}
 			})
 		}
 	}
 }
 
-// The siblings: a Messages client of the same streams is told 86 input
-// beside the 1920 read from cache, and a Chat client's stream passed
-// through as it came is recorded the same.
+// A Messages client and the record of a Chat passthrough agree on the split.
 func TestChatStreamPromptCountedOnceEverywhere(t *testing.T) {
 	for _, s := range promptStreams {
 		t.Run(s.name, func(t *testing.T) {
@@ -119,34 +131,45 @@ func TestChatStreamPromptCountedOnceEverywhere(t *testing.T) {
 			if code != 200 {
 				t.Fatalf("%d %s", code, reply)
 			}
-			if u := messagesUsage(t, reply); u["input_tokens"] != 86 || u["cache_read_input_tokens"] != 1920 {
-				t.Errorf("messages usage %v; want 86 input, 1920 read from cache", u)
+			if u := messagesUsage(t, reply); u["input_tokens"] != s.input || u["cache_read_input_tokens"] != s.read || u["cache_creation_input_tokens"] != s.write {
+				t.Errorf("messages usage %v; want %d input, %d read, %d written", u, s.input, s.read, s.write)
 			}
 			code, reply = post(t, "/v1/chat/completions", `{"model":"fake/m1","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 			if code != 200 {
 				t.Fatalf("%d %s", code, reply)
 			}
-			if r := lastUsage(t); r.Input != 86 || r.CacheRead != 1920 {
-				t.Errorf("chat passthrough recorded in %d, cache read %d; want 86, 1920", r.Input, r.CacheRead)
+			if r := lastUsage(t); r.Input != s.input || r.CacheRead != s.read || r.CacheWrite != s.write {
+				t.Errorf("chat passthrough recorded in %d, read %d, written %d; want %d, %d, %d", r.Input, r.CacheRead, r.CacheWrite, s.input, s.read, s.write)
 			}
 		})
 	}
 }
 
-// Gemini's usageMetadata comes on every chunk; one naming the cache before
-// one that doesn't still tells the prompt once.
+// A Gemini stream can name the cache on an early or a late chunk.
 func TestGeminiStreamPromptCountedOnce(t *testing.T) {
-	out := toAnthropic(t, (&codeAssistDecoder{}).decode,
-		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Read"}]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":1,"cachedContentTokenCount":40}}`,
-		`{"candidates":[{"content":{"role":"model","parts":[{"text":"ing."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":10}}`,
-	)
-	if u := usageOfType(t, out, "message_delta"); u["input_tokens"] != float64(60) || u["cache_read_input_tokens"] != float64(40) {
-		t.Errorf("message_delta usage %v; want 60 input, 40 read from cache", u)
-	}
-	s := newSniffer(provider.Gemini, "text/event-stream")
-	s.write([]byte("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Read\"}]}}],\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":1,\"cachedContentTokenCount\":40}}\n\n" +
-		"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ing.\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":10}}\n\n"))
-	if u := s.usage(); u.Input != 60 || u.CacheRead != 40 || u.Output != 10 {
-		t.Errorf("sniffed in %d, cache read %d, out %d; want 60, 40, 10", u.Input, u.CacheRead, u.Output)
+	for _, c := range []struct {
+		name, first, last string
+		input, read       int
+	}{
+		{"cache first", `,"cachedContentTokenCount":40`, "", 60, 40},
+		{"all cached last", "", `,"cachedContentTokenCount":100`, 0, 100},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			chunks := []string{
+				`{"candidates":[{"content":{"role":"model","parts":[{"text":"Read"}]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":1` + c.first + `}}`,
+				`{"candidates":[{"content":{"role":"model","parts":[{"text":"ing."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":10` + c.last + `}}`,
+			}
+			out := toAnthropic(t, (&codeAssistDecoder{}).decode, chunks...)
+			if u := usageOfType(t, out, "message_delta"); u["input_tokens"] != float64(c.input) || u["cache_read_input_tokens"] != float64(c.read) {
+				t.Errorf("message_delta usage %v; want %d input, %d read", u, c.input, c.read)
+			}
+			s := newSniffer(provider.Gemini, "text/event-stream")
+			for _, chunk := range chunks {
+				s.write([]byte("data: " + chunk + "\n\n"))
+			}
+			if u := s.usage(); u.Input != c.input || u.CacheRead != c.read || u.Output != 10 {
+				t.Errorf("sniffed in %d, read %d, out %d; want %d, %d, 10", u.Input, u.CacheRead, u.Output, c.input, c.read)
+			}
+		})
 	}
 }

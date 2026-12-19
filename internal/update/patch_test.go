@@ -304,7 +304,9 @@ func TestAppUpdateTakesThePatch(t *testing.T) {
 		src := filepath.Join(root, "src")
 		fakeApp(t, filepath.Join(src, "magpie.app"), "2.0")
 		zip := filepath.Join(root, "a.zip")
-		cmd := exec.Command("ditto", "-c", "-k", "--keepParent", "magpie.app", zip)
+		// Local attributes such as com.apple.provenance add ._ files
+		// to the zip. TreeOfZip rejects those before a patch can be made.
+		cmd := exec.Command("ditto", "-c", "-k", "--norsrc", "--keepParent", "magpie.app", zip)
 		cmd.Dir = src
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("ditto: %v: %s", err, b)

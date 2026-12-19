@@ -6,17 +6,20 @@
 # with no test failing (#6903).
 #
 # Each package goes to the share with the least time so far, the slowest
-# first (longest processing time first). The seconds below are macOS CI's
-# for the slow packages (run 44024695993, 11-17); any other package counts
-# as 5s. A stale number only makes the shares less even: every package
-# still lands in exactly one share, since every share computes the same
-# split.
+# first (longest processing time first). Median uncached macOS seconds
+# in runs 50459025806, 50461596113, 50464572324 and 50466904634, for
+# packages taking at least 20s. The root package links the Windows binaries
+# and the Mac app (lean_test.go). Unlisted packages count as 5s.
+# Stale times only make shares less even. Every share computes the same split.
 set -euo pipefail
 i=$1 n=$2
 awk -v want="$i" -v n="$n" '
 BEGIN {
-	split("library 338 gui 261 usage 261 plugin 239 agent 217 provider 204 claudetui 180 davsync 108 sessions 89 cli 76 redact 57 update 34", w, " ")
+	secs["github.com/yetone/magpie"] = 436
+	split("library 414 agent 336 provider 271 plugin 241 claudetui 219 gui 214 usage 193 cli 165 davsync 108 sessions 104 imgmask 38 profile 27 update 27 pii 24 backup 23 memory 22 redact 20", w, " ")
 	for (k = 1; k in w; k += 2) secs["github.com/yetone/magpie/internal/" w[k]] = w[k + 1]
+	# Only 1/3 runs go vet before the tests (.github/workflows/test.yml).
+	if (n == 3) load[1] = 207
 }
 NF { p[++m] = $1; t[m] = ($1 in secs) ? secs[$1] : 5 }
 END {

@@ -31,6 +31,7 @@ package gateway
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9783,8 +9784,22 @@ func relay(w http.ResponseWriter, r *http.Request, from provider.Protocol, name 
 // is answered with (bridgeFailed).
 func relayFailing(w http.ResponseWriter, r *http.Request, from provider.Protocol, name string, req *Request, events <-chan Event, usage *Usage,
 	abort func(code int, msg string), begin func(), ended func(said, stop string, ok bool)) (int, string) {
-	stream := req.Stream
-	if stream {
+	// The next turn needs the exact answer. A reply given in one
+	// block needs no copy. From the second delta, gather the text
+	// once instead of copying the whole prefix on every delta.
+	var first, stop string
+	var text textRope
+	addText := func(s string) {
+		if first == "" {
+			first = s
+			return
+		}
+		if text.Len() == 0 {
+			text.WriteString(first)
+		}
+		text.WriteString(s)
+	}
+	if req.Stream {
 		// an error before any of the answer — out of quota, rate limited —
 		// is a status, not a stream, so another account can take over
 		// — unless the provider is heard from first with nothing of the
@@ -9840,7 +9855,7 @@ func relayFailing(w http.ResponseWriter, r *http.Request, from provider.Protocol
 		sw := newSSEWriter(w)
 		sw.member = memberWriterOf(r)
 		enc := encoder(from, sw, req, usage)
-		var failed, said, stop string
+		var failed string
 		see := func(ev Event) {
 			switch ev.Kind {
 			case KAlive:
@@ -9857,7 +9872,7 @@ func relayFailing(w http.ResponseWriter, r *http.Request, from provider.Protocol
 				usage.add(ev.Usage)
 				usage.add(Usage{Served: ev.Model, RequestID: ev.RequestID})
 			case KText:
-				said += ev.Text
+				addText(ev.Text)
 			case KStop:
 				stop = ev.Stop
 			}
@@ -9879,10 +9894,10 @@ func relayFailing(w http.ResponseWriter, r *http.Request, from provider.Protocol
 		// short, or never said: finished, it went as the turn's end, the
 		// client taking nothing, or part of the answer, for the answer
 		if failed == "" && stop == "" && r.Context().Err() == nil {
-			see(Event{Kind: KError, Text: name + ": " + unansweredWhy(said), Status: http.StatusBadGateway})
+			see(Event{Kind: KError, Text: name + ": " + unansweredWhy(first), Status: http.StatusBadGateway})
 		}
 		// before the reply's last event, which the agent may answer at once
-		ended(said, stop, failed == "" && r.Context().Err() == nil)
+		ended(cmp.Or(text.String(), first), stop, failed == "" && r.Context().Err() == nil)
 		// an error event already ended the reply in the client's protocol
 		if failed == "" {
 			enc.finish()
@@ -9890,11 +9905,10 @@ func relayFailing(w http.ResponseWriter, r *http.Request, from provider.Protocol
 		return 200, failed
 	}
 	var col collector
-	var said, stop string
 	for ev := range events {
 		switch ev.Kind {
 		case KText:
-			said += ev.Text
+			addText(ev.Text)
 		case KStop:
 			stop = ev.Stop
 		}
@@ -9904,7 +9918,7 @@ func relayFailing(w http.ResponseWriter, r *http.Request, from provider.Protocol
 		// as in a stream: an answer of nothing, the reply's segment
 		// closed with nothing said, went as a 200 with content null and
 		// no usage (steven_4422)
-		col.err, col.errStatus = unansweredWhy(said), http.StatusBadGateway
+		col.err, col.errStatus = unansweredWhy(first), http.StatusBadGateway
 	}
 	if col.err != "" {
 		// a status, as in a stream, so another account can take over;
@@ -9925,7 +9939,7 @@ func relayFailing(w http.ResponseWriter, r *http.Request, from provider.Protocol
 		msg = thirdPartyRefused(name, req, code, msg)
 		return writeError(w, from, code, name+": "+msg), msg
 	}
-	ended(said, stop, col.err == "" && r.Context().Err() == nil)
+	ended(cmp.Or(text.String(), first), stop, col.err == "" && r.Context().Err() == nil)
 	if begin != nil {
 		begin()
 	}

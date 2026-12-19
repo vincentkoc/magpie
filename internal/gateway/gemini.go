@@ -70,6 +70,7 @@ type gContent struct {
 type gRequest struct {
 	Model             string          `json:"model"`
 	Stream            bool            `json:"stream"`
+	ServiceTier       string          `json:"serviceTier"`
 	Contents          []gContent      `json:"contents"`
 	SystemInstruction json.RawMessage `json:"systemInstruction,omitempty"`
 	Tools             []struct {
@@ -148,6 +149,9 @@ func buildGemini(r *Request, model string) ([]byte, error) {
 		return nil, err
 	}
 	req["model"] = model
+	if r.geminiTier != "" {
+		req["serviceTier"] = r.geminiTier
+	}
 	return marshalBody(req, "")
 }
 
@@ -288,7 +292,7 @@ func parseGemini(body []byte) (*Request, error) {
 	if err := json.Unmarshal(body, &g); err != nil {
 		return nil, fmt.Errorf("invalid request: %v", err)
 	}
-	r := &Request{Model: g.Model, Stream: g.Stream, hideThoughts: true}
+	r := &Request{Model: g.Model, Stream: g.Stream, hideThoughts: true, geminiTier: g.ServiceTier}
 	r.System = geminiText(g.SystemInstruction)
 	if r.System != "" {
 		r.systemParts = []string{r.System}

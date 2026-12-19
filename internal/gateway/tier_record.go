@@ -34,19 +34,23 @@ func servedTierAt(host, t string) string {
 }
 
 // bodyTier is the service tier a request body in proto asks for, in
-// OpenAI's words (service_tier: "priority", "ultrafast", "flex" …);
-// Claude's speed "fast" reads as "fast". "" when it asks for none.
+// the API's own words. Claude's speed "fast" reads as "fast".
+// "" when it asks for none.
 func bodyTier(proto provider.Protocol, body []byte) string {
+	key := "service_tier"
 	switch proto {
 	case provider.Anthropic:
 		if topValue(body, "speed").String() == "fast" {
 			return "fast"
 		}
-		fallthrough
 	case provider.Chat, provider.Responses:
-		if t := topValue(body, "service_tier"); t.Type == gjson.String {
-			return tierWord(t.String())
-		}
+	case provider.Gemini:
+		key = "serviceTier"
+	default:
+		return ""
+	}
+	if t := topValue(body, key); t.Type == gjson.String {
+		return tierWord(t.String())
 	}
 	return ""
 }
@@ -87,10 +91,11 @@ func noteWireTier(ctx context.Context, to provider.Protocol, body []byte) {
 // upstreamTier is the service tier a reply (a JSON body, or one event of
 // its stream) says it ran at: a top-level service_tier (a Chat body and
 // its chunks, a Responses body), a Responses stream's response.service_tier,
-// an Anthropic usage's service_tier. "" when it says none, which is never
-// read as the tier that was asked.
+// an Anthropic usage's service_tier or Gemini's usageMetadata.serviceTier.
+// "" when it says none, which is never read as the tier that was asked.
 func upstreamTier(b []byte) string {
-	if !bodyHas(b, `"service_tier"`) {
+	// One check per chunk covers both service_tier and serviceTier.
+	if !bodyHas(b, `"service`) {
 		return ""
 	}
 	var v struct {
@@ -101,6 +106,9 @@ func upstreamTier(b []byte) string {
 		Usage struct {
 			Tier json.RawMessage `json:"service_tier"`
 		} `json:"usage"`
+		Metadata struct {
+			Tier json.RawMessage `json:"serviceTier"`
+		} `json:"usageMetadata"`
 		Message struct {
 			Usage struct {
 				Tier json.RawMessage `json:"service_tier"`
@@ -110,7 +118,7 @@ func upstreamTier(b []byte) string {
 	if json.Unmarshal(b, &v) != nil {
 		return ""
 	}
-	for _, raw := range []json.RawMessage{v.Tier, v.Response.Tier, v.Usage.Tier, v.Message.Usage.Tier} {
+	for _, raw := range []json.RawMessage{v.Tier, v.Response.Tier, v.Usage.Tier, v.Message.Usage.Tier, v.Metadata.Tier} {
 		var s string
 		if json.Unmarshal(raw, &s) == nil {
 			if s = tierWord(s); s != "" {

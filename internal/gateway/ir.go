@@ -515,6 +515,10 @@ type Request struct {
 	// envelope has no documented spelling of them, so they are not passed
 	// there.
 	GenConfig map[string]json.RawMessage
+	// A Gemini generateContent request for a whole reply is rebuilt
+	// for streaming. Keep its serviceTier for buildGemini alone: Tier
+	// could ask an unrelated Chat or Responses provider for priority.
+	geminiTier string
 	// Safeguards are the caller's safety context, opaque to the gateway.
 	Safeguards    json.RawMessage
 	SafeguardBeta string

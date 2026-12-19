@@ -58,6 +58,15 @@ func TestPluginGatheredFailureToldAsTranslated(t *testing.T) {
 					t.Fatalf("set aside by a refusal: %v", rs)
 				}
 			}},
+		{"string error in the failed response",
+			`event: response.failed` + "\n" + `data: {"type":"response.failed","response":{"id":"r1","status":"failed","instructions":"Explain rate limits","error":"upstream worker exited"}}`, false,
+			func(t *testing.T, pid string, code int, body string, asked int32) {
+				// The instructions belong to the request. Quoting the whole
+				// event made their words look like a 429.
+				if code != 502 || !strings.Contains(body, "upstream worker exited") || strings.Contains(body, "Explain rate limits") {
+					t.Fatalf("%d %s", code, body)
+				}
+			}},
 		{"limit said in the stream",
 			`event: response.failed` + "\n" + `data: {"type":"response.failed","response":{"id":"r1","status":"failed","error":{"code":"rate_limit_exceeded","message":"Rate limit reached for grok-4.7 on requests per day.","resets_in_seconds":1800}}}`, false,
 			func(t *testing.T, pid string, code int, body string, asked int32) {

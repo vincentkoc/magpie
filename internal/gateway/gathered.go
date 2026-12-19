@@ -112,8 +112,7 @@ func (g *gathered) finish(w http.ResponseWriter, p provider.Provider, sse bool, 
 	spent := false                  // a delta of the reply's came (endsAtProbeCap)
 	items := map[int]json.RawMessage{}
 	var text strings.Builder // the reply's text, for a stream with no items
-	streamErr := ""
-	failData := "" // the event that failed the reply, as it came
+	failData := ""           // the event that failed the reply, as it came
 	readSSE(bytes.NewReader(g.buf.Bytes()), func(event, data string) error {
 		var e struct {
 			Type        string          `json:"type"`
@@ -143,22 +142,21 @@ func (g *gathered) finish(w http.ResponseWriter, p provider.Provider, sse bool, 
 		case "response.completed", "response.incomplete":
 			resp = e.Response
 		case "response.failed", "error":
-			streamErr = provider.APIError([]byte(data), "upstream stream failed")
 			failData = data
 		}
 		return nil
 	})
-	if (len(resp) == 0 || resp[0] != '{') && streamErr == "" && cut == "" && failed == "" &&
+	if (len(resp) == 0 || resp[0] != '{') && failData == "" && cut == "" && failed == "" &&
 		len(begun) > 0 && begun[0] == '{' && endsAtProbeCap(provider.Responses, g.capped, spent) {
 		resp = incompleteAtLength(begun)
 	}
 	if len(resp) == 0 || resp[0] != '{' {
 		msg := failed
 		switch {
-		case streamErr != "" && (p.IsPlugin() || chatGPTAccount(p)):
+		case failData != "" && (p.IsPlugin() || chatGPTAccount(p)):
 			return toldWhole(w, p, failData)
-		case streamErr != "":
-			msg = nameOnce(p, streamErr)
+		case failData != "":
+			msg = nameOnce(p, provider.APIError([]byte(failData), "upstream stream failed"))
 		case cut != "":
 			msg = cut
 		case msg == "":
@@ -262,7 +260,7 @@ func toldWhole(w http.ResponseWriter, p provider.Provider, data string) (int, st
 			} `json:"error"`
 		} `json:"response"`
 	}
-	json.Unmarshal([]byte(data), &ev)
+	err := json.Unmarshal([]byte(data), &ev)
 	msg := ev.Message
 	if ev.Error != nil {
 		msg = cmp.Or(ev.Error.Message, msg)
@@ -270,7 +268,16 @@ func toldWhole(w http.ResponseWriter, p provider.Provider, data string) (int, st
 	if ev.Response.Error != nil {
 		msg = cmp.Or(ev.Response.Error.Message, msg)
 	}
-	msg = cmp.Or(msg, streamErrorText(data))
+	if err != nil {
+		// Like the Responses decoder, read a string error in its own
+		// right. The whole event can include the caller's instructions.
+		if e, ok := carriedError(data); ok {
+			msg = e.Text
+		}
+	}
+	if msg == "" {
+		msg = streamErrorText(data)
+	}
 	status, said := requestRefused(data)
 	code, fs, fsaid := filterRefused(data)
 	if status == 0 {
